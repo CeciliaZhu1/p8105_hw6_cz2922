@@ -157,3 +157,149 @@ Most cities have estimated adjusted odds ratios below one, suggesting that homic
 New York has the lowest estimated odds ratio (0.262), while Albuquerque has the highest estimated odds ratio. However, the confidence interval for Albuquerque is relatively wide and includes one, indicating substantial uncertainty.
 
 The width of the confidence intervals varies across cities. Although several cities show statistically significant associations, others have confidence intervals that include one. Overall, the results suggest that the association between victim sex and homicide resolution varies across cities.
+
+# Problem 2
+
+## Data preparation
+
+I use weather observations from Central Park to examine the relationship between daily maximum temperature, minimum temperature, and precipitation. I restrict the dataset to Central Park and remove observations with missing values in the variables of interest.
+
+```{r weather-data}
+data("weather_df")
+
+central_park_df =
+  weather_df |>
+  filter(name == "CentralPark_NY") |>
+  select(tmax, tmin, prcp) |>
+  drop_na()
+
+central_park_df |>
+  summarize(n_observations = n()) |>
+  knitr::kable()
+```
+## Bootstrap estimation
+
+I generate 5,000 bootstrap samples by sampling observations with replacement. For each bootstrap sample, I fit a linear regression model with maximum temperature as the outcome and minimum temperature and precipitation as predictors. I extract the R-squared value and calculate the ratio of the two regression coefficients.
+
+```{r bootstrap-models}
+set.seed(1)
+
+bootstrap_results =
+  central_park_df |>
+  modelr::bootstrap(n = 5000) |>
+  mutate(
+    models = map(
+      strap,
+      \(df) lm(tmax ~ tmin + prcp, data = df)
+    ),
+    r_squared = map_dbl(
+      models,
+      \(mod) broom::glance(mod)$r.squared
+    ),
+    coefficients = map(models, broom::tidy)
+  ) |>
+  select(.id, r_squared, coefficients) |>
+  unnest(coefficients) |>
+  filter(term %in% c("tmin", "prcp")) |>
+  select(.id, r_squared, term, estimate) |>
+  pivot_wider(
+    names_from = term,
+    values_from = estimate
+  ) |>
+  mutate(beta_ratio = tmin / prcp) |>
+  select(.id, r_squared, beta_ratio)
+
+bootstrap_results |>
+  head() |>
+  knitr::kable(digits = 4)
+```
+## Bootstrap distributions
+
+```{r bootstrap-r-squared}
+bootstrap_results |>
+  ggplot(aes(x = r_squared)) +
+  geom_density(
+    fill = "#547A92",
+    color = "#234E70",
+    alpha = 0.5
+  ) +
+  labs(
+    title = "Bootstrap Distribution of R-squared",
+    x = expression(hat(R)^2),
+    y = "Density"
+  )
+```
+
+```{r bootstrap-beta-ratio}
+bootstrap_results |>
+  ggplot(aes(x = beta_ratio)) +
+  geom_density(
+    fill = "#547A92",
+    color = "#234E70",
+    alpha = 0.5
+  ) +
+  labs(
+    title = "Bootstrap Distribution of the Coefficient Ratio",
+    x = expression(hat(beta)[1] / hat(beta)[2]),
+    y = "Density"
+  )
+```
+## Bootstrap confidence intervals
+
+I construct 95% percentile bootstrap confidence intervals using the 2.5th and 97.5th percentiles of the 5,000 bootstrap estimates.
+
+```{r bootstrap-ci}
+bootstrap_ci =
+  bootstrap_results |>
+  select(-.id) |>
+  pivot_longer(
+    everything(),
+    names_to = "parameter",
+    values_to = "estimate"
+  ) |>
+  group_by(parameter) |>
+  summarize(
+    median = median(estimate),
+    ci_lower = quantile(estimate, 0.025),
+    ci_upper = quantile(estimate, 0.975)
+  )
+
+bootstrap_ci |>
+  knitr::kable(
+    digits = 4,
+    col.names = c(
+      "Parameter", "Median",
+      "95% CI Lower", "95% CI Upper"
+    )
+  )
+```
+## Closer examination of the coefficient ratio
+
+```{r bootstrap-ratio-zoom}
+bootstrap_results |>
+  ggplot(aes(x = beta_ratio)) +
+  geom_histogram(
+    binwidth = 250,
+    fill = "#547A92",
+    color = "white"
+  ) +
+  coord_cartesian(
+    xlim = quantile(
+      bootstrap_results$beta_ratio,
+      c(0.025, 0.975)
+    )
+  ) +
+  labs(
+    title = "Bootstrap Distribution of the Coefficient Ratio",
+    subtitle = "Zoomed view of the central 95% of estimates",
+    x = expression(hat(beta)[1] / hat(beta)[2]),
+    y = "Count"
+  )
+```
+## Interpretation
+
+The bootstrap distribution of R-squared is unimodal, approximately bell-shaped, and slightly left-skewed. The median is 0.9132, with a 95% percentile bootstrap confidence interval of (0.8942, 0.9277). This suggests that the model consistently explains a high proportion of the variation in maximum daily temperature across bootstrap samples.
+
+In contrast, the distribution of the coefficient ratio is highly asymmetric and has long tails. The zoomed histogram shows that most estimates are negative, although some large positive estimates are also present. The extreme values likely occur when the estimated precipitation coefficient is close to zero.
+
+The median coefficient ratio is -497.8612, with a 95% percentile bootstrap confidence interval of (-5616.4447, 4586.9229). The wide interval and extreme estimates suggest that the coefficient ratio is unstable and should be interpreted with caution.
